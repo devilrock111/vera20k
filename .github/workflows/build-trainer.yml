@@ -1,0 +1,49 @@
+# One-time-ish build: VERA20K Windows binary with the built-in offline
+# trainer (debug-tools). The shipped releases are built with
+# --no-default-features and never include the trainer; this job builds the
+# same game with --features debug-tools so the telemetry dashboard's Trainer
+# panel (infinite money / infinite power / instant build / ...) works.
+# Trigger it manually from the Actions tab; it uploads a zip artifact.
+# The trainer only works in offline Skirmish/Campaign matches, never
+# LAN/online. Run the game with VERA_TELEMETRY_ADDR=127.0.0.1:9741 and open
+# the printed dashboard URL (http://localhost:9741) to toggle the cheats.
+name: Build trainer (debug-tools, Windows)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build-trainer:
+    runs-on: windows-latest
+    timeout-minutes: 240
+    steps:
+      # The program embeds text files (shaders, the capture contract); keep
+      # their LF bytes instead of the Windows runner's CRLF checkout.
+      - name: Check out with LF line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-targets: false
+      - name: Build with debug-tools trainer
+        run: cargo build --locked --profile fast -p vera20k --no-default-features --features debug-tools --bin vera20k
+      - name: Package trainer build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path vera20k-trainer\tools | Out-Null
+          Copy-Item target\fast\vera20k.exe vera20k-trainer\
+          Copy-Item -Recurse tools\telemetry-dashboard vera20k-trainer\tools\
+          Copy-Item config.toml.example vera20k-trainer\
+          Compress-Archive -Path vera20k-trainer -DestinationPath vera20k-trainer-windows.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vera20k-trainer-windows
+          path: vera20k-trainer-windows.zip
+          if-no-files-found: error
