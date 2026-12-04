@@ -180,7 +180,7 @@ pub(crate) struct CivilianSideHouse {
     walks: u32,
 }
 
-/// A presentation frame's copy (docs/sim-thread.md) never runs a pass, so
+/// A presentation frame's copy (docs/en/sim-thread.md) never runs a pass, so
 /// it starts with nothing remembered.
 impl Clone for CivilianSideHouse {
     fn clone(&self) -> Self {
@@ -452,7 +452,8 @@ impl Simulation {
                     owner,
                     rules,
                 )
-                && self.module_allows_defeat(rules, owner)
+                && crate::sim::ext_modules::defeat_ask(&self.trigger_runtime, &self.houses, owner)
+                    .is_none_or(|ask| self.decide(rules, ask).defeats())
             {
                 self.house_blowup(
                     owner,

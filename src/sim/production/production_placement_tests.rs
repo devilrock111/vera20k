@@ -657,6 +657,87 @@ fn place_ready_building_requires_base_normal_provider_within_adjacent_range() {
 }
 
 #[test]
+fn shrouded_placement_markers_require_proximity_and_a_resolved_to_tile() {
+    let ini = IniFile::from_str(
+        "[Countries]\n0=Americans\n\
+         [BuildingTypes]\n0=GACNST\n1=MORPH\n2=UNRESOLVED\n3=GAPOWR\n4=UPGRADE\n\
+         [GACNST]\nOwner=Americans\nStrength=1000\nFactory=BuildingType\nBaseNormal=yes\n\
+         [MORPH]\nOwner=Americans\nStrength=100\nAdjacent=0\nToTile=SOURCE01\n\
+         [UNRESOLVED]\nOwner=Americans\nStrength=100\nAdjacent=0\nToTile=ABSENT\n\
+         [GAPOWR]\nOwner=Americans\nStrength=100\nAdjacent=0\nUpgrades=1\n\
+         [UPGRADE]\nOwner=Americans\nStrength=100\nAdjacent=0\nToTile=SOURCE01\n\
+         PowersUpBuilding=GAPOWR\nPowersUpToLevel=1\n\
+         [Clear]\nBuildable=yes\n",
+    );
+    let art = IniFile::from_str(
+        "[GACNST]\nFoundation=1x1\n[MORPH]\nFoundation=1x1\n\
+         [UNRESOLVED]\nFoundation=1x1\n[GAPOWR]\nFoundation=1x1\n[UPGRADE]\nFoundation=1x1\n",
+    );
+    let rules = RuleSet::from_ini_with_fixed_art_for_test(&ini, &art).unwrap();
+    let near = (11, 10);
+    let far = (20, 10);
+    let host = (40, 40);
+    for (type_id, cell, in_range, tile_resolved, upgrade_host) in [
+        ("MORPH", near, true, true, false),
+        ("MORPH", far, false, true, false),
+        ("UNRESOLVED", near, true, false, false),
+        ("GAPOWR", near, true, false, false),
+        ("UPGRADE", host, false, true, true),
+    ] {
+        let mut sim = placement_sim();
+        crate::map::resolved_terrain::install_clear_test_catalog(
+            sim.map.resolved_terrain.as_mut().unwrap(),
+            0,
+        );
+        spawn_structure(&mut sim, &rules, 1, "Americans", "GACNST", 10, 10);
+        spawn_structure(&mut sim, &rules, 2, "Americans", "GAPOWR", host.0, host.1);
+        ready_building(&mut sim, &rules, "Americans", type_id);
+        let viewer = sim.interner.get("Americans").unwrap();
+        sim.session.set_current_house_for_test(Some(viewer));
+        *sim.fog = crate::sim::vision::FogState::new(64, 64);
+        sim.fog.ensure_viewer(viewer);
+        let query = crate::map::resolved_terrain::NativeCellQuery::isolated(
+            sim.resolved_terrain().unwrap(),
+        );
+        assert!(crate::sim::vision::cell_is_shrouded(
+            &sim.fog, &query, viewer, cell
+        ));
+
+        let preview = preview_at(&sim, &rules, "Americans", type_id, cell, None);
+        let obj = rules.object(type_id).unwrap();
+        assert_eq!(
+            sim.is_within_build_area(&rules, "Americans", obj, cell.0, cell.1),
+            in_range,
+            "{type_id} at {cell:?}"
+        );
+        assert_eq!(
+            preview.in_build_area,
+            in_range || upgrade_host,
+            "{type_id} at {cell:?}"
+        );
+        assert_eq!(
+            preview.foundation_visible, tile_resolved,
+            "{type_id} at {cell:?}"
+        );
+        assert_eq!(preview.cells.len(), 1);
+        assert_eq!(preview.cells[0].coord, cell);
+        assert_eq!(
+            preview.cells[0].valid,
+            in_range && tile_resolved,
+            "{type_id} at {cell:?}"
+        );
+        // The fixture's clear tile is non-Morphable. The green marker can
+        // bypass that check on shrouded ground while placement still blocks.
+        // A compatible upgrade host independently admits placement.
+        if upgrade_host {
+            assert!(preview.valid);
+        } else {
+            assert_eq!(preview.reason, Some(BuildingPlacementError::BlockedTerrain));
+        }
+    }
+}
+
+#[test]
 fn base_normal_false_structures_do_not_extend_build_area() {
     let mut sim = placement_sim();
     let rules = placement_radius_rules();
@@ -833,4 +914,66 @@ fn an_airfield_puts_each_aircraft_it_builds_on_its_own_pad() {
         let pad = sim.substrate.entities.get(airfield).unwrap();
         assert_eq!(pad.seldom.radio_contacts.slot(slot), Some(built));
     }
+}
+
+/// NPatch bug-fix item 49 (#2954): a manual PLACE from a war factory that is
+/// still constructing is refused before the selector's accept/refund tail,
+/// so the finished vehicle remains held instead of being released.
+#[test]
+fn npatch_manual_place_holds_an_unfinished_war_factory_product() {
+    let mut sim = placement_sim();
+    let mut rules = super::tests::factory_rules();
+    rules.set_npatch_fixes_for_test(true);
+    let grid = PathGrid::new(64, 64);
+    sim.install_fixture_path_grid(Some(&grid));
+
+    super::tests::spawn_structure(&mut sim, &rules, 1, "Americans", "GAWEAP", 10, 10);
+    sim.substrate
+        .entities
+        .get_mut(1)
+        .unwrap()
+        .building_body_mut_for_test()
+        .unwrap()
+        .set_state_for_test(0);
+    let americans = sim.interner.intern("Americans");
+    sim.production.set_primary_factory_for_test(1);
+
+    super::tests::arm_build_via(
+        &mut sim,
+        &rules,
+        "Americans",
+        "MTNK",
+        ProductionCategory::Vehicle,
+        0,
+    );
+    let held = super::lifecycle_tests::held_id(&sim, americans, ProductionCategory::Vehicle);
+    assert!(
+        sim.production
+            .factories_mut()
+            .test_arm_ready(americans, ProductionCategory::Vehicle)
+    );
+
+    let refusal = place_production_with_overlays(
+        &mut sim,
+        &rules,
+        "Americans",
+        ProductionPlacement::Mobile {
+            category: ProductionCategory::Vehicle,
+        },
+        None,
+        &mut crate::sim::world::FrameEffects::default(),
+    );
+    assert_eq!(
+        refusal,
+        Err(crate::sim::command::CommandRefusal::CannotPlace)
+    );
+    assert!(
+        sim.substrate
+            .entities
+            .get(held)
+            .unwrap()
+            .lifecycle
+            .in_limbo(),
+        "the finished vehicle stays held"
+    );
 }

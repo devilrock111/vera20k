@@ -724,7 +724,7 @@ fn load_mouse_shape(
             .and_then(|bytes| ShpFile::from_bytes(bytes).ok())
     }
     .filter(|shp| !shp.frames.is_empty());
-    // VERA-only, experimental (`docs/picture-model-art.md`, "Interface
+    // VERA-only, experimental (`docs/en/picture-model-art.md`, "Interface
     // art"): `mouse.png` beside mouse.sha (`render::interface_picture`).
     let picture = crate::render::interface_picture::find(
         "mouse.sha",
@@ -800,8 +800,8 @@ impl MouseArt {
                 let rgba =
                     bleed_into_holes(picture.frames.get(frame)?, picture.width, picture.height);
                 let (_, texture) = batch.create_updatable_texture(
-                    &gpu.device,
-                    &gpu.queue,
+                    gpu.device(),
+                    gpu.queue(),
                     &rgba,
                     picture.width,
                     picture.height,

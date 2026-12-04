@@ -80,8 +80,8 @@ pub(crate) struct ProcessAssets {
     /// The player's own rule switches, read at startup with VERA.INI and
     /// changed by the skirmish Game Options ([`Self::set_terrain_deformation`],
     /// [`Self::set_superweapon_limit`]) and the Options page
-    /// ([`Self::set_building_production_queue`]). A network match plays its
-    /// room's instead ([`Self::use_personal_rules`]).
+    /// ([`Self::set_building_production_queue`], [`Self::set_original_ai`]).
+    /// A network match plays its room's instead ([`Self::use_personal_rules`]).
     personal_rules: crate::rules::personal_rules::PersonalRules,
     manager: Option<AssetManager>,
     leased: bool,
@@ -100,9 +100,6 @@ pub(crate) struct ProcessAssets {
     /// MapClass's one process-global fallback CellClass (`0x00ABDC50`). Map
     /// reloads bind their resolved grid to this same live identity.
     pub(crate) shared_cell_dummy: crate::map::resolved_terrain::SharedCellDummy,
-    /// CSF string table — localized display names for units, buildings, UI
-    /// text. Loaded once at startup from the retail archives; process-wide.
-    pub(crate) csf: Option<crate::assets::csf_file::CsfFile>,
     /// Process-persistent terrain-load cache. Scenario teardown, failed
     /// loads, reseeds, and save transitions must not clear it.
     pub(crate) tile_variant_selector_cache:
@@ -240,7 +237,6 @@ impl ProcessAssets {
             native_rules: None,
             campaigns: None,
             shared_cell_dummy: Default::default(),
-            csf: None,
             tile_variant_selector_cache: Default::default(),
             native_ini_hashes: None,
             changed_game_files: Vec::new(),
@@ -406,6 +402,15 @@ impl ProcessAssets {
         }
     }
 
+    /// The Options page's Original AI (docs/en/vera-ai.md): the next offline
+    /// scenario's rules read it.
+    pub(crate) fn set_original_ai(&mut self, on: bool) {
+        self.personal_rules.set_original_ai(on);
+        if let Some(rules) = self.native_rules.as_mut() {
+            rules.set_original_ai(on);
+        }
+    }
+
     /// The player's own rule switches, which offline games play and a
     /// network room's host shares.
     pub(crate) fn personal_rules(&self) -> &crate::rules::personal_rules::PersonalRules {
@@ -451,6 +456,7 @@ impl ProcessAssets {
 
     /// VERA: the original game's files that change a theater INI or tiles,
     /// e.g. `clear01.sno` or `expandmd06.mix`; found at startup.
+    #[cfg(test)]
     pub(crate) fn terrain_files(&self) -> &[String] {
         &self.terrain_files
     }
@@ -563,19 +569,6 @@ impl ProcessAssets {
         Ok((rules, projection))
     }
 
-    /// A label in the language in use ([`crate::i18n::label`]): VERA's own
-    /// (`VERA:`) come from its language files, the game's from the loaded
-    /// table, and `fallback` stands in while none is loaded.
-    pub(crate) fn csf_label(&self, key: &str, fallback: &str) -> String {
-        crate::i18n::label(self.csf.as_ref(), key, fallback)
-    }
-
-    /// [`Self::csf_label`] with the key itself standing in while no table is
-    /// loaded (a missing label resolves to the CSF's `MISSING:'key'` text).
-    pub(crate) fn csf_text(&self, key: &str) -> String {
-        self.csf_label(key, key)
-    }
-
     pub(crate) fn audio_catalog(&self) -> Option<&ProcessAudioCatalog> {
         self.audio_catalog.as_ref()
     }
@@ -679,13 +672,13 @@ impl ProcessAssets {
     }
 
     /// The rules digest network players compare for `mode`; its components
-    /// are [`Self::multiplayer_rules_parts`] (docs/spawn.md "Rules parts").
+    /// are [`Self::multiplayer_rules_parts`] (docs/en/spawn.md "Rules parts").
     /// VERA: the original game compares the theater INIs a retail install
     /// ships and no tiles, and leaves its folder's terrain files to each
     /// match (`Self::agreed_inis`, `Self::match_terrain_digest`).
     /// The legacy advertisement CRC remains a separate native UI value.
     /// This is the digest of a game, with the AI INI its folder supplies: a
-    /// launcher compares it before it seats anyone (docs/spawn.md). A match's
+    /// launcher compares it before it seats anyone (docs/en/spawn.md). A match's
     /// is [`Self::multiplayer_match_rules_digest`].
     pub(crate) fn multiplayer_rules_digest(&self, mode: &str) -> Result<String, String> {
         self.rules_digest_reading(mode, crate::rules::retail_sources::AiFile::GameFolder)
@@ -781,7 +774,7 @@ impl ProcessAssets {
         if self.startup_npatch_fixes {
             bytes.extend_from_slice(b"npatch fixes on\0");
         }
-        // VERA: RA2 mode (docs/ra2-mode.md) also plays RA2's rules in the
+        // VERA: RA2 mode (docs/en/ra2-mode.md) also plays RA2's rules in the
         // simulation (`util::ra2_launch`), which its INI roots alone do not
         // show: config.toml can name the same roots without it. Off adds
         // nothing, so a game without it keeps its digest.
@@ -1011,6 +1004,7 @@ impl ProcessAssets {
             terrain_deformation: rules.personal_rules().terrain_deformation(),
             superweapon_limit: rules.personal_rules().superweapon_limit(),
             building_production_queue: rules.personal_rules().building_production_queue(),
+            original_ai: rules.personal_rules().original_ai(),
             wasm_budget: rules.personal_rules().wasm_budget(),
             automation_allowed: rules.personal_rules().automation_allowed(),
             // As the digest counts it.
@@ -1529,17 +1523,12 @@ impl ProcessAssets {
         self.manager.as_ref()
     }
 
-    /// Field-level split borrow for a scenario rescan: the scan registers loose
-    /// YRO archives, and its PKT titles resolve through the process CSF. Both
-    /// fields live on this owner, so the pair is borrowed together.
+    /// The resident manager for a scenario rescan, which registers loose YRO
+    /// archives; its PKT titles resolve through the string table
+    /// ([`crate::app::strings::Strings::table`]).
     #[cfg(feature = "verax")]
-    pub(crate) fn scenario_rescan_sources(
-        &mut self,
-    ) -> (
-        Option<&mut AssetManager>,
-        Option<&crate::assets::csf_file::CsfFile>,
-    ) {
-        (self.manager.as_mut(), self.csf.as_ref())
+    pub(crate) fn scenario_rescan_manager(&mut self) -> Option<&mut AssetManager> {
+        self.manager.as_mut()
     }
 
     /// Field-level split borrow: the resident manager and the terrain-variant
